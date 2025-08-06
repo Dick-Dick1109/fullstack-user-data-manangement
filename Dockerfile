@@ -73,7 +73,8 @@ COPY --chown=www-data:www-data . .
 
 # Set proper permissions and create required directories
 RUN mkdir -p storage/logs storage/framework/{cache,sessions,views} bootstrap/cache \
-    && chmod -R 755 storage bootstrap/cache \
+    && mkdir -p /var/log/supervisor \
+    && chmod -R 755 storage bootstrap/cache /var/log/supervisor \
     && chown -R www-data:www-data storage bootstrap/cache
 
 # Copy configuration files

@@ -295,7 +295,8 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 ### Common Issues
 - **Container won't start:** Check environment variables and port conflicts
 - **Database connection failed:** Verify database credentials and network connectivity
-- **Frontend assets missing:** Run `npm run build` to compile assets
+- **Frontend assets missing:** Run `npm run build` to compile assets or use `./build-assets.sh`
+- **Vite manifest error:** Assets not built properly - run `./build-assets.sh` in container
 - **Permission errors:** Ensure proper file permissions in storage directories
 
 ## 🏷️ Version History
