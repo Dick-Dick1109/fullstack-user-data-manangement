@@ -310,3 +310,4 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 **Built with ❤️ using Laravel and Docker**
 
 For more information, visit our [documentation](docs/) or check out the [API documentation](docs/api.md).
+# fullstack-user-data-manangement
