@@ -1,0 +1,251 @@
+version: '3.8'
+
+services:
+  # Main application service for local development
+  app:
+    build:
+      context: .
+      target: ${BUILD_TARGET:-development}
+      args:
+        - BUILD_TARGET=${BUILD_TARGET:-development}
+    container_name: user-management-app
+    network_mode: ${NETWORK_MODE:-host}
+    volumes:
+      - .:/var/www/html
+      - ./storage:/var/www/html/storage
+      - ./bootstrap/cache:/var/www/html/bootstrap/cache
+      # Bind mount for real-time development
+      - ./app:/var/www/html/app
+      - ./routes:/var/www/html/routes
+      - ./resources:/var/www/html/resources
+      - ./config:/var/www/html/config
+    env_file:
+      - ${ENV_FILE:-.env.local}
+    environment:
+      - RUN_MIGRATIONS=${RUN_MIGRATIONS:-true}
+      - RUN_SEEDERS=${RUN_SEEDERS:-true}
+      - HEALTH_CHECK_PATH=/up
+      - AWS_METADATA_SERVICE_TIMEOUT=10
+      - AWS_METADATA_SERVICE_NUM_ATTEMPTS=3
+      - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-1}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost${HEALTH_CHECK_PATH:-/up}"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 45s
+
+  # Database service (MySQL for local development)
+  db:
+    image: mysql:8.0
+    container_name: user-management-db
+    network_mode: ${NETWORK_MODE:-host}
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-password}
+      MYSQL_DATABASE: ${DB_DATABASE:-user_management}
+      MYSQL_USER: ${DB_USERNAME:-laravel}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-password}
+      MYSQL_CHARSET: utf8mb4
+      MYSQL_COLLATION: utf8mb4_unicode_ci
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./docker/mysql-init:/docker-entrypoint-initdb.d
+    ports:
+      - "${DB_PORT:-3306}:3306"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${DB_PASSWORD:-password}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    command: >
+      --default-authentication-plugin=mysql_native_password
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+      --innodb-buffer-pool-size=256M
+      --max-connections=200
+
+  # Redis service for caching and sessions
+  redis:
+    image: redis:7-alpine
+    container_name: user-management-redis
+    network_mode: ${NETWORK_MODE:-host}
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # Testing service
+  test:
+    build:
+      context: .
+      target: testing
+    container_name: user-management-test
+    environment:
+      - APP_ENV=testing
+      - APP_DEBUG=true
+      - DB_CONNECTION=sqlite
+      - DB_DATABASE=/var/www/html/database/database.sqlite
+      - CACHE_STORE=array
+      - SESSION_DRIVER=array
+      - QUEUE_CONNECTION=sync
+      - MAIL_MAILER=array
+      - DISPLAY=:99
+    volumes:
+      - .:/var/www/html
+      - ./tests:/var/www/html/tests
+    profiles:
+      - testing
+    command: >
+      sh -c "
+        echo 'Running comprehensive test suite...' &&
+        php artisan test --parallel --testsuite=Unit &&
+        php artisan test --parallel --testsuite=Feature &&
+        echo 'All tests completed successfully!'
+      "
+
+  # Browser testing service (for E2E tests)
+  test-e2e:
+    build:
+      context: .
+      target: testing
+    container_name: user-management-test-e2e
+    environment:
+      - APP_ENV=testing
+      - APP_DEBUG=true
+      - DB_CONNECTION=sqlite
+      - DB_DATABASE=/var/www/html/database/database.sqlite
+      - CACHE_STORE=array
+      - SESSION_DRIVER=array
+      - QUEUE_CONNECTION=sync
+      - MAIL_MAILER=array
+      - DISPLAY=:99
+      - DUSK_DRIVER_URL=http://localhost:9515
+    volumes:
+      - .:/var/www/html
+      - ./tests:/var/www/html/tests
+    profiles:
+      - testing
+    command: >
+      sh -c "
+        echo 'Starting E2E test suite...' &&
+        Xvfb :99 -screen 0 1920x1080x24 &
+        chromium-browser --headless --disable-gpu --remote-debugging-port=9222 --no-sandbox --disable-dev-shm-usage &
+        sleep 5 &&
+        php artisan dusk --env=testing
+      "
+
+  # Production-like service for testing production builds
+  app-prod:
+    build:
+      context: .
+      target: production
+    container_name: user-management-app-prod
+    environment:
+      - APP_ENV=production
+      - APP_DEBUG=false
+      - DB_CONNECTION=${DB_CONNECTION:-mysql}
+      - DB_HOST=${DB_HOST:-127.0.0.1}
+      - DB_PORT=${DB_PORT:-3306}
+      - DB_DATABASE=${DB_DATABASE:-user_management}
+      - DB_USERNAME=${DB_USERNAME:-laravel}
+      - DB_PASSWORD=${DB_PASSWORD:-password}
+      - CACHE_STORE=redis
+      - SESSION_DRIVER=redis
+      - QUEUE_CONNECTION=redis
+      - REDIS_HOST=${REDIS_HOST:-127.0.0.1}
+      - RUN_MIGRATIONS=true
+      - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-1}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "8080:80"
+    restart: unless-stopped
+    profiles:
+      - production
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/up"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
+
+  # Queue worker service (for background job processing)
+  queue:
+    build:
+      context: .
+      target: ${BUILD_TARGET:-development}
+    container_name: user-management-queue
+    network_mode: ${NETWORK_MODE:-host}
+    env_file:
+      - ${ENV_FILE:-.env.local}
+    environment:
+      - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-1}
+    depends_on:
+      - app
+      - redis
+    volumes:
+      - .:/var/www/html
+      - ./storage:/var/www/html/storage
+    command: php artisan queue:work --verbose --tries=3 --timeout=90
+    restart: unless-stopped
+    profiles:
+      - queue
+
+  # Scheduler service (for Laravel's task scheduling)
+  scheduler:
+    build:
+      context: .
+      target: ${BUILD_TARGET:-development}
+    container_name: user-management-scheduler
+    network_mode: ${NETWORK_MODE:-host}
+    env_file:
+      - ${ENV_FILE:-.env.local}
+    environment:
+      - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-1}
+    depends_on:
+      - app
+    volumes:
+      - .:/var/www/html
+      - ./storage:/var/www/html/storage
+    command: >
+      sh -c "
+        while true; do
+          php artisan schedule:run --verbose --no-interaction
+          sleep 60
+        done
+      "
+    restart: unless-stopped
+    profiles:
+      - scheduler
+
+volumes:
+  mysql_data:
+    driver: local
+  redis_data:
+    driver: local
+
+# Networks for more complex setups (when not using host networking)
+networks:
+  app-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
